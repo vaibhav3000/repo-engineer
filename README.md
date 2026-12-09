@@ -252,8 +252,6 @@ in the commits that mention it.
 
 ## Honest limitations
 
-- CI has never run on GitHub; the workflows are written and the same gate
-  runs locally (`make check`), but the first remote run is still ahead.
 - Live pass@k with the native planner has not been measured; the live result
   above is one run of an earlier planner on part of the original task set.
 - No sandbox makes a verdict trustworthy against code written to fool it
