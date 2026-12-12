@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import sys
@@ -220,3 +221,45 @@ def test_apply_honours_protected_paths(repo: Path) -> None:
     )
     with pytest.raises(ValueError, match="protected"):
         cli._apply(repo, patch, ["tests/"])
+
+
+# ------------------------------------------------------------- help
+
+
+def help_text(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    with pytest.raises(SystemExit) as exited:
+        cli.main([*argv, "--help"])
+    assert exited.value.code == 0
+    return " ".join(capsys.readouterr().out.split())  # argparse wraps to the terminal width
+
+
+def test_run_help_shows_the_defaults(capsys: pytest.CaptureFixture[str]) -> None:
+    text = help_text(capsys, "run")
+    for default in (
+        "(default: python -m pytest -q)",
+        "(default: gemini)",
+        "(default: native)",
+        "(default: auto)",
+        "(default: 40)",
+        "(default: 4)",
+        "(default: runs)",
+        "(default: 100000)",
+    ):
+        assert default in text
+
+
+def test_bench_help_shows_the_shared_defaults(capsys: pytest.CaptureFixture[str]) -> None:
+    bench = help_text(capsys, "bench")
+    assert "(default: gemini)" in bench and "(default: 3)" in bench and "(default: auto)" in bench
+
+
+def test_every_option_of_every_command_has_help() -> None:
+    parser = cli.build_parser()
+    (commands,) = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    missing = [
+        f"{name} {action.dest}"
+        for name, sub in commands.choices.items()
+        for action in sub._actions
+        if not action.help
+    ]
+    assert missing == []

@@ -1,6 +1,6 @@
 """The repo-engineer command line.
 
-    repo-engineer run <repo> --task "..." [--provider gemini|openai|anthropic|local --model M]
+    repo-engineer run <repo> --task "..." [--provider P --model M]
     repo-engineer replay <trace.jsonl> [--repo <repo>]
     repo-engineer mcp-serve <workspace>
     repo-engineer bench [--live --provider P --model M --attempts 3]
@@ -57,63 +57,167 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     run = commands.add_parser("run", help="run the agent on a copy of a repository")
-    run.add_argument("repo", type=Path)
+    run.add_argument("repo", type=Path, help="the repository; the agent works on a copy")
     run.add_argument("--task", required=True, help="what to change, in plain words")
-    run.add_argument("--verify-cmd", default=DEFAULT_VERIFY_CMD)
-    run.add_argument("--protect", nargs="*", default=[], help="paths the agent may not modify")
+    _verify_option(run)
+    run.add_argument(
+        "--protect",
+        nargs="*",
+        default=[],
+        metavar="PATH",
+        help="paths the agent may not modify, such as tests/ (default: none)",
+    )
     _model_options(run)
     _sandbox_option(run)
-    run.add_argument("--max-steps", type=int, default=40)
-    run.add_argument("--max-replans", type=int, default=4)
-    run.add_argument("--out", type=Path, default=Path("runs"))
-    run.add_argument("--prices", type=Path, help="JSON price table for cost accounting")
-    run.add_argument("--mcp-config", type=Path, help="JSON list of external MCP servers")
-    run.add_argument("--apply", action="store_true", help="apply the verified patch to the repo")
+    run.add_argument(
+        "--max-steps",
+        type=int,
+        default=40,
+        help="most planner steps before the run stops unverified (default: %(default)s)",
+    )
+    run.add_argument(
+        "--max-replans",
+        type=int,
+        default=4,
+        help="most returns to planning after a failed verification (default: %(default)s)",
+    )
+    run.add_argument(
+        "--out",
+        type=Path,
+        default=Path("runs"),
+        help="directory for the workspace copy, trace, state and patch (default: %(default)s)",
+    )
+    run.add_argument(
+        "--prices", type=Path, help="JSON price table for cost accounting (default: no costs)"
+    )
+    run.add_argument(
+        "--mcp-config", type=Path, help="JSON list of external MCP servers (default: none)"
+    )
+    run.add_argument(
+        "--apply",
+        action="store_true",
+        help="apply the verified patch to the repository, after a dry run",
+    )
     run.set_defaults(handler=cmd_run)
 
     replay = commands.add_parser("replay", help="re-execute a recorded run offline")
-    replay.add_argument("trace", type=Path)
-    replay.add_argument("--repo", type=Path, help="starting repository (benchmark tasks are found)")
+    replay.add_argument("trace", type=Path, help="a <run>.trace.jsonl file")
+    replay.add_argument(
+        "--repo",
+        type=Path,
+        help="starting repository (default: found for benchmark tasks)",
+    )
     _sandbox_option(replay)
     replay.set_defaults(handler=cmd_replay)
 
     serve = commands.add_parser("mcp-serve", help="serve a workspace's tools over MCP (stdio)")
-    serve.add_argument("workspace", type=Path)
-    serve.add_argument("--protect", nargs="*", default=[])
-    serve.add_argument("--deny", nargs="*", default=[], choices=sorted(PERMISSION_NAMES))
+    serve.add_argument("workspace", type=Path, help="the directory whose tools are served")
+    serve.add_argument(
+        "--protect",
+        nargs="*",
+        default=[],
+        metavar="PATH",
+        help="paths no client may modify (default: none)",
+    )
+    serve.add_argument(
+        "--deny",
+        nargs="*",
+        default=[],
+        choices=sorted(PERMISSION_NAMES),
+        help="permission classes to refuse (default: none)",
+    )
     _sandbox_option(serve)
     serve.set_defaults(handler=cmd_mcp_serve)
 
     bench = commands.add_parser("bench", help="run the benchmark")
-    bench.add_argument("--results", type=Path, default=Path("results"))
+    bench.add_argument(
+        "--results",
+        type=Path,
+        default=Path("results"),
+        help="directory for the result files (default: %(default)s)",
+    )
     bench.add_argument("--live", action="store_true", help="use a model instead of the recipes")
-    bench.add_argument("--attempts", type=int, default=3)
+    bench.add_argument(
+        "--attempts",
+        type=int,
+        default=3,
+        help="attempts per task with --live, for pass@k (default: %(default)s)",
+    )
     bench.add_argument("--tasks", nargs="*", help="task ids (default: all)")
     _model_options(bench)
     _sandbox_option(bench)
     bench.set_defaults(handler=cmd_bench)
 
     sandbox = commands.add_parser("sandbox", help="inspect or build the Docker sandbox")
-    sandbox.add_argument("action", choices=("status", "build"))
+    sandbox.add_argument(
+        "action",
+        choices=("status", "build"),
+        help="status: which backend auto picks; build: build the pinned image",
+    )
     sandbox.set_defaults(handler=cmd_sandbox)
     return parser
 
 
+def _verify_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--verify-cmd",
+        default=DEFAULT_VERIFY_CMD,
+        help="the pytest command that decides verification; only python -m pytest with "
+        "allowlisted flags and test paths may run (default: %(default)s)",
+    )
+
+
 def _model_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--planner", choices=("native", "json"), default="native")
-    parser.add_argument("--provider", choices=PROVIDERS, default="gemini")
-    parser.add_argument("--model", default=None, help="model id (required for live runs)")
-    parser.add_argument("--base-url", default=None, help="endpoint for --provider local")
-    parser.add_argument("--api-key-env", default=None, help="variable holding the API key")
-    parser.add_argument("--context-budget", type=int, default=100_000)
+    parser.add_argument(
+        "--planner",
+        choices=("native", "json"),
+        default="native",
+        help="native: the model calls tools directly; json: the older JSON planner, "
+        "configured through REPO_ENGINEER_LLM_* variables (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--provider",
+        choices=PROVIDERS,
+        default="gemini",
+        help="model provider for the native planner; local is any OpenAI-compatible "
+        "server at --base-url (default: %(default)s)",
+    )
+    parser.add_argument("--model", default=None, help="model id (required for the native planner)")
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="endpoint for --provider local, for example http://localhost:11434/v1",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default=None,
+        metavar="VAR",
+        help="environment variable holding the API key (default: the provider's own, "
+        "for example GEMINI_API_KEY; none for local)",
+    )
+    parser.add_argument(
+        "--context-budget",
+        type=int,
+        default=100_000,
+        help="estimated tokens of conversation kept before old tool results are "
+        "replaced by stubs (default: %(default)s)",
+    )
 
 
 def _sandbox_option(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--sandbox", choices=SANDBOX_MODES, default="auto")
+    parser.add_argument(
+        "--sandbox",
+        choices=SANDBOX_MODES,
+        default="auto",
+        help="where tests run: docker (isolated container), local (this Python environment) "
+        "or auto (docker when a Linux daemon answers) (default: %(default)s)",
+    )
     parser.add_argument(
         "--sandbox-image",
         default=None,
-        help="Docker image for test runs, for repositories whose tests need more than pytest",
+        metavar="IMAGE",
+        help="Docker image for test runs, for repositories whose tests need more than "
+        "pytest (default: the pinned sandbox image)",
     )
 
 
