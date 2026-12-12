@@ -18,9 +18,10 @@ pass `--apply`. This page goes from install to a reviewed patch.
   tests import the copy the agent edits (see the notes under option b).
 
 The verify command is always `python -m pytest`, followed only by test paths
-or node ids inside the repository and these flags: `-q`, `-qq`, `-v`, `-vv`,
-`-x`, `-s`, `-l`, `--no-header`, `-r<chars>`, `--tb=<style>`,
-`--maxfail=<n>`, `--capture=<method>`, `-k <expr>` and `-m <markers>`.
+or node ids inside the repository and these flags: `-q`, `-qq`, `--quiet`,
+`-v`, `-vv`, `--verbose`, `-x`, `--exitfirst`, `-s`, `-l`, `--showlocals`,
+`--no-header`, `-r<chars>`, `--tb=<style>`, `--maxfail=<n>`,
+`--capture=<method>`, `-k <expr>` and `-m <markers>`.
 
 ## Install
 
@@ -77,10 +78,10 @@ repo-engineer run path/to/your-repo --task "fix the rounding in invoice totals" 
 The agent works in `<out>/<repo>_<n>/` (default `--out runs`, relative to the
 current directory). Keep `--out` outside your repository: a copy into a
 directory inside the repository copies itself until it fails with a
-RecursionError. The last lines name
-the final state, whether verification passed, the steps used and the
-sandbox, then the trace and patch paths. Exit status: 0 verified, 1 not
-verified, 2 a configuration error (nothing ran).
+RecursionError, and leaves that partial copy inside your repository. The
+last lines name the final state, whether verification passed, the steps
+used and the sandbox, then the trace and patch paths. Exit status: 0
+verified, 1 not verified, 2 a configuration error (nothing ran).
 
 ## 4. Read the outputs
 
@@ -90,7 +91,7 @@ Three files sit next to the workspace copy:
   workspace (empty when nothing changed). Review it like a pull request.
 - `<run>.state.json`: the final state: `state`, `verified`, `steps_used`,
   `replans`, `files_changed`, `test_results`, `errors`, and `llm_usage`
-  (calls, tokens, cost).
+  (model, calls, tokens, and `cost_usd` when `--prices` knows the model).
 - `<run>.trace.jsonl`: one JSON event per line: state changes, planner
   decisions, model calls with latency, tokens and cost, tool calls with their
   observations, context compaction and verification.
@@ -109,7 +110,7 @@ Three files sit next to the workspace copy:
   then apply it. Refused when the run was not verified or a changed file could
   not be compared. It writes files only: no commit, no push.
 - `--prices prices.json`: USD per million tokens by model id, so traces and
-  `llm_usage` carry costs (without it, cost is null). Optional keys:
+  `llm_usage` carry costs (without it there is no cost). Optional keys:
   `cache_read_per_mtok`, `cache_write_per_mtok`. Use your provider's prices;
   the numbers below are placeholders.
 
@@ -180,14 +181,18 @@ docker"` and build with that same command.
 With `--sandbox local` (or `auto` when no Docker daemon answers), pytest runs
 as `<python> -P -m pytest`, where `<python>` is the interpreter running
 repo-engineer; `check` prints its path. It is started without `-I` or `-S`,
-so that interpreter's site-packages are on the path. Either install
-repo-engineer into the environment where your tests already pass, or install
-your test dependencies into repo-engineer's environment:
+so that interpreter's site-packages are on the path. One environment must
+hold both repo-engineer and your test dependencies. The checked way is to
+install your test dependencies into repo-engineer's environment:
 
 ```bash
 path/to/repo-engineer-venv/bin/python -m pip install -r requirements-test.txt
 # Windows: path\to\repo-engineer-venv\Scripts\python.exe -m pip install -r requirements-test.txt
 ```
+
+Installing repo-engineer into your project's own environment gives the same
+setup, but it needs Python 3.11 or newer and brings `pytest>=9.2`, which
+conflicts with a project that pins an older pytest or plugins tied to one.
 
 What works, checked with `repo-engineer check`:
 
