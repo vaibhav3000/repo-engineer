@@ -132,6 +132,9 @@ The registry has 10 built-in tools: `apply_edit`, `apply_patch`, `find_symbol`, 
 ## Command line
 
 ```bash
+# Check that a repository's tests run in the sandbox: no model, no cost
+repo-engineer check path/to/repo
+
 # Run the agent on a copy of a repository; the original is untouched
 repo-engineer run path/to/repo --task "fix the failing invoice total" \
     --provider gemini --model <model id> --protect tests/ --verify-cmd "python -m pytest -q"
@@ -152,6 +155,11 @@ come from environment variables (`GEMINI_API_KEY`, `OPENAI_API_KEY`,
 `ANTHROPIC_API_KEY`), are withheld from test processes and are redacted from
 observations, traces and prompts. When Docker is reached another way, set
 `REPO_ENGINEER_DOCKER_CMD` (for example `wsl -d Ubuntu -e docker`).
+`repo-engineer <command> --help` lists every option, with its default where
+it has one.
+
+To use it on your own repository (requirements, `check`, reading the outputs,
+test dependencies), see [docs/HOW_TO_USE_ON_YOUR_REPO.md](docs/HOW_TO_USE_ON_YOUR_REPO.md).
 
 ### Audit trace and replay
 
@@ -261,7 +269,8 @@ in the commits that mention it.
   host's files and network, and a process that starts its own session (POSIX)
   or is created through WMI (Windows) outlives the tree kill.
 - The repo map is Python only (stdlib `ast`); tests that need third-party
-  packages need their own sandbox image (`--sandbox-image`).
+  packages need them where the tests run, see the
+  [dependency recipe](docs/HOW_TO_USE_ON_YOUR_REPO.md#test-dependencies).
 - Links in a repository are skipped when it is copied into a workspace, so
   code that relies on in-repo links loses them.
 
@@ -282,6 +291,7 @@ work from Git Bash on Windows and from Linux.
 
 ## Documentation
 
+- [Using repo-engineer on your repository](docs/HOW_TO_USE_ON_YOUR_REPO.md)
 - [Step 2 design: approaches, decisions, non-goals, threat model](docs/design/step2.md)
 - ADRs: [0001 Docker CLI sandbox with a local fallback](docs/adr/0001-docker-cli-sandbox-with-local-fallback.md),
   [0002 read-only workspace and tmpfs-only writes](docs/adr/0002-read-only-workspace-and-tmpfs-only-writes.md),
