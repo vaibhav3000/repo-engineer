@@ -165,7 +165,8 @@ class LLMPlanner(Planner):
         if not os.environ.get(key_env, "").strip():
             raise ConfigurationError(
                 f"environment variable {key_env} is not set; the LLM planner has "
-                "no credentials. Set it or use the deterministic ScriptedPlanner."
+                f"no credentials. Set {key_env}, or use the native planner with a local "
+                "OpenAI-compatible server: --planner native --provider local --base-url <url>."
             )
         self.provider = OpenAICompatProvider(base_url=base_url, api_key_env=key_env, model=model)
         self.model = model

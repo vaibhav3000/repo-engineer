@@ -50,9 +50,15 @@ def create_adapter(
     key_env = api_key_env if api_key_env is not None else DEFAULT_KEY_ENV[provider]
     key = os.environ.get(key_env, "").strip() if key_env else ""
     if key_env and not key:
+        alternative = (
+            ""
+            if provider == "local"
+            else ", or use a local OpenAI-compatible server with --provider local "
+            "--base-url <url> (for example http://localhost:11434/v1)"
+        )
         raise ConfigurationError(
             f"environment variable {key_env} is not set; the {provider} adapter has no "
-            "credentials. Set it, or use the scripted planner."
+            f"credentials. Set {key_env}{alternative}."
         )
     if provider == "local" and not base_url:
         raise ConfigurationError(

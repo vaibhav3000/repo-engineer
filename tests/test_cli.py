@@ -105,8 +105,23 @@ def test_run_without_credentials_stops_before_doing_anything(
 ) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert cli.main(run_args(repo, tmp_path / "out")) == 2
-    assert "OPENAI_API_KEY" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "OPENAI_API_KEY" in err
     assert not (tmp_path / "out").exists()
+    # The way out it names is one the command line offers.
+    assert "scripted" not in err.lower()
+    assert "--provider local --base-url" in err
+
+
+def test_the_json_planner_without_credentials_names_a_real_alternative(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("REPO_ENGINEER_LLM_PROVIDER", "REPO_ENGINEER_LLM_KEY_ENV", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert cli.main([*run_args(repo, tmp_path / "out"), "--planner", "json"]) == 2
+    err = capsys.readouterr().err
+    assert "GEMINI_API_KEY" in err and "scripted" not in err.lower()
+    assert "--provider local --base-url" in err
 
 
 def test_replay_reproduces_a_cli_run(
