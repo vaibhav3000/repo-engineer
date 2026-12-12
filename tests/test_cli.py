@@ -1,7 +1,8 @@
-"""The repo-engineer command line: run, replay, mcp-serve, bench and sandbox."""
+"""The repo-engineer command line: run, check, replay, mcp-serve, bench and sandbox."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import sys
@@ -105,8 +106,23 @@ def test_run_without_credentials_stops_before_doing_anything(
 ) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert cli.main(run_args(repo, tmp_path / "out")) == 2
-    assert "OPENAI_API_KEY" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "OPENAI_API_KEY" in err
     assert not (tmp_path / "out").exists()
+    # The way out it names is one the command line offers.
+    assert "scripted" not in err.lower()
+    assert "--provider local --base-url" in err
+
+
+def test_the_json_planner_without_credentials_names_a_real_alternative(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("REPO_ENGINEER_LLM_PROVIDER", "REPO_ENGINEER_LLM_KEY_ENV", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert cli.main([*run_args(repo, tmp_path / "out"), "--planner", "json"]) == 2
+    err = capsys.readouterr().err
+    assert "GEMINI_API_KEY" in err and "scripted" not in err.lower()
+    assert "--provider local --base-url" in err
 
 
 def test_replay_reproduces_a_cli_run(
@@ -205,3 +221,146 @@ def test_apply_honours_protected_paths(repo: Path) -> None:
     )
     with pytest.raises(ValueError, match="protected"):
         cli._apply(repo, patch, ["tests/"])
+
+
+# ------------------------------------------------------------- help
+
+
+def help_text(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    with pytest.raises(SystemExit) as exited:
+        cli.main([*argv, "--help"])
+    assert exited.value.code == 0
+    return " ".join(capsys.readouterr().out.split())  # argparse wraps to the terminal width
+
+
+def test_run_help_shows_the_defaults(capsys: pytest.CaptureFixture[str]) -> None:
+    text = help_text(capsys, "run")
+    for default in (
+        "(default: python -m pytest -q)",
+        "(default: gemini)",
+        "(default: native)",
+        "(default: auto)",
+        "(default: 40)",
+        "(default: 4)",
+        "(default: runs)",
+        "(default: 100000)",
+    ):
+        assert default in text
+
+
+def test_check_and_bench_help_show_the_shared_defaults(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    check = help_text(capsys, "check")
+    assert "(default: python -m pytest -q)" in check and "(default: auto)" in check
+    bench = help_text(capsys, "bench")
+    assert "(default: gemini)" in bench and "(default: 3)" in bench
+
+
+def test_every_option_of_every_command_has_help() -> None:
+    parser = cli.build_parser()
+    (commands,) = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    missing = [
+        f"{name} {action.dest}"
+        for name, sub in commands.choices.items()
+        for action in sub._actions
+        if not action.help
+    ]
+    assert missing == []
+
+
+# ------------------------------------------------------------- check
+
+
+@pytest.fixture
+def no_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """check must work without a model: building any planner fails the test."""
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("check built a planner")
+
+    monkeypatch.setattr(cli, "_planner", refuse)
+    monkeypatch.setattr(cli, "create_adapter", refuse)
+    monkeypatch.setattr(cli, "LLMPlanner", refuse)
+
+
+def make_repo(root: Path, tests: str) -> Path:
+    repo = root / "their-repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (repo / "tests" / "test_calc.py").write_text(tests, encoding="utf-8")
+    return repo
+
+
+def check(repo: Path) -> int:
+    return cli.main(["check", str(repo), "--sandbox", "local"])
+
+
+def test_check_a_passing_suite_is_ready(
+    tmp_path: Path,
+    no_planner: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = make_repo(
+        tmp_path, "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+    )
+    before = sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*"))
+    monkeypatch.chdir(tmp_path)
+    assert check(repo) == 0
+    out = capsys.readouterr().out
+    assert "sandbox: local" in out and "command: python -m pytest -q" in out
+    assert "pytest exit status: 0" in out
+    assert "tests: 1 passed, 0 failed, 0 errors, 0 skipped" in out
+    assert "hint:" not in out
+    # Nothing is written into the repository or a runs/ directory.
+    assert sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*")) == before
+    assert not (tmp_path / "runs").exists()
+
+
+def test_check_a_failing_test_still_counts_as_ready(
+    tmp_path: Path, no_planner: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(
+        tmp_path,
+        "from calc import add\n\n"
+        "def test_add():\n    assert add(2, 3) == 5\n\n"
+        "def test_add_negative():\n    assert add(-1, -1) == 0\n",
+    )
+    assert check(repo) == 0
+    out = capsys.readouterr().out
+    assert "pytest exit status: 1" in out
+    assert "tests: 1 passed, 1 failed, 0 errors, 0 skipped" in out
+    assert "failing tests are fine" in out
+
+
+def test_check_an_import_error_is_not_ready_and_points_to_the_recipe(
+    tmp_path: Path, no_planner: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(
+        tmp_path,
+        "import repo_engineer_absent_dependency\n\ndef test_nothing():\n    assert True\n",
+    )
+    assert check(repo) == 2
+    out = capsys.readouterr().out
+    assert "pytest exit status: 2" in out
+    assert "ModuleNotFoundError" in out and "repo_engineer_absent_dependency" in out
+    assert "not ready:" in out
+    assert "hint:" in out and "HOW_TO_USE_ON_YOUR_REPO.md" in out
+
+
+def test_check_a_repository_without_tests_is_not_ready(
+    tmp_path: Path, no_planner: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(tmp_path, "")
+    assert check(repo) == 2
+    out = capsys.readouterr().out
+    assert "pytest exit status: 5" in out and "collected no tests" in out
+
+
+def test_check_refuses_a_verify_command_run_would_refuse(
+    tmp_path: Path, no_planner: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(tmp_path, "def test_ok():\n    assert True\n")
+    code = cli.main(["check", str(repo), "--sandbox", "local", "--verify-cmd", "make test"])
+    assert code == 2 and "not accepted" in capsys.readouterr().err
