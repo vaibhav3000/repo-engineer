@@ -1,6 +1,7 @@
 """The repo-engineer command line.
 
     repo-engineer run <repo> --task "..." [--provider P --model M]
+    repo-engineer check <repo> [--verify-cmd CMD] [--sandbox MODE] [--sandbox-image IMAGE]
     repo-engineer replay <trace.jsonl> [--repo <repo>]
     repo-engineer mcp-serve <workspace>
     repo-engineer bench [--live --provider P --model M --attempts 3]
@@ -11,6 +12,11 @@ and the verified change is written next to the audit trace as a patch. With
 --apply that patch is applied to the repository, after a dry run, and only
 when verification passed. Exit status: 0 verified, 1 not verified, 2 a
 configuration error (nothing ran).
+
+`check` is the zero-cost readiness test: it copies the repository the same
+way, runs the verify command once in the chosen sandbox and reports what
+pytest found, without building a planner or calling a model. Exit status: 0
+the suite ran (failing tests included), 2 it could not run.
 """
 
 from __future__ import annotations
@@ -18,16 +24,26 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .agent import AgentRuntime, prepare_workspace
+from .jail import JailViolation
 from .models import PROVIDERS, ConfigurationError, create_adapter
 from .planner import ConfigurationError as PlannerConfigurationError
 from .planner import LLMPlanner, Planner
-from .sandbox import SANDBOX_MODES, DockerSandbox, Sandbox, SandboxError, select_sandbox
+from .sandbox import (
+    SANDBOX_MODES,
+    DockerSandbox,
+    LocalSandbox,
+    Sandbox,
+    SandboxError,
+    SandboxRun,
+    select_sandbox,
+)
 from .state import ToolCall
 from .tools import Permission, Policy, ToolRegistry
 from .trace import PriceTable, TraceWriter
@@ -39,6 +55,17 @@ PERMISSION_NAMES = {
     "mutate": Permission.MUTATING,
     "execute": Permission.EXECUTION,
 }
+DEPENDENCY_RECIPE = "docs/HOW_TO_USE_ON_YOUR_REPO.md (section: Test dependencies)"
+# Output that means pytest could not import or collect the tests.
+COLLECTION_MARKERS = ("ModuleNotFoundError", "ImportError", "error during collection")
+# pytest exit statuses when the suite did not run to the end.
+PYTEST_DID_NOT_RUN = {
+    2: "pytest was interrupted (usually errors while collecting the tests)",
+    3: "pytest hit an internal error",
+    4: "pytest could not start (a usage error, or a conftest.py that fails to import)",
+    5: "pytest collected no tests",
+}
+CHECK_OUTPUT_LINES = 30
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -99,6 +126,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="apply the verified patch to the repository, after a dry run",
     )
     run.set_defaults(handler=cmd_run)
+
+    check = commands.add_parser(
+        "check",
+        help="check that a repository's tests run, without calling a model",
+        description="Copy a repository the way run does and run its verify command once in "
+        "the chosen sandbox. No planner is built and no model is called. Exit status: 0 "
+        "the suite ran (failing tests are fine), 2 it could not run.",
+    )
+    check.add_argument("repo", type=Path, help="the repository; it is copied, never changed")
+    _verify_option(check)
+    _sandbox_option(check)
+    check.set_defaults(handler=cmd_check)
 
     replay = commands.add_parser("replay", help="re-execute a recorded run offline")
     replay.add_argument("trace", type=Path, help="a <run>.trace.jsonl file")
@@ -336,6 +375,81 @@ def _mcp_servers(path: Path) -> list[Any]:
 
 def _name(raw: str) -> str:
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in raw) or "repo"
+
+
+# ------------------------------------------------------------- check
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Run the verify command once on a copy of the repository; never call a model."""
+    repo: Path = args.repo.resolve()
+    if not repo.is_dir():
+        raise ValueError(f"{repo} is not a directory")
+    sandbox = sandbox_from(args)
+    print(f"sandbox: {_describe(sandbox)}")
+    print(f"command: {args.verify_cmd}")
+    with tempfile.TemporaryDirectory(
+        prefix="repo_engineer_check_", ignore_cleanup_errors=True
+    ) as scratch:
+        workspace = prepare_workspace(repo, Path(scratch), _name(repo.name))
+        registry = ToolRegistry(workspace, sandbox=sandbox)
+        try:
+            pytest_args = registry.parse_test_command(args.verify_cmd)
+        except JailViolation as exc:
+            raise ValueError(f"the verify command is not accepted: {exc}") from exc
+        invocation = registry.pytest_invocation(pytest_args, junit=True)
+        result = sandbox.run_pytest(workspace, invocation, registry.exec_timeout_s)
+        output = registry.redact(result.output)
+        timeout_s = registry.exec_timeout_s
+    return _report_check(result, output, timeout_s)
+
+
+def _describe(sandbox: Sandbox) -> str:
+    if isinstance(sandbox, DockerSandbox):
+        return f"docker (image {sandbox.image})"
+    if isinstance(sandbox, LocalSandbox):
+        return f"local (python {sys.executable})"
+    return sandbox.name
+
+
+def _report_check(result: SandboxRun, output: str, timeout_s: float) -> int:
+    """Print what the baseline run found; 0 when the suite ran, 2 when it could not."""
+    if result.timed_out or result.exit_code is None:
+        print(f"pytest exit status: none (stopped after {timeout_s:.0f}s)")
+        problem: str | None = "the suite did not finish within the time limit"
+    else:
+        print(f"pytest exit status: {result.exit_code}")
+        problem = PYTEST_DID_NOT_RUN.get(result.exit_code)
+        if problem is None and result.exit_code not in (0, 1):
+            problem = f"pytest exited with status {result.exit_code}"
+    report = result.report
+    if report is None:
+        print("tests: no JUnit report")
+        if problem is None:
+            problem = "pytest wrote no JUnit report, so the results cannot be counted"
+    else:
+        print(
+            f"tests: {report.passed} passed, {report.failures} failed, "
+            f"{report.errors} errors, {report.skipped} skipped"
+        )
+    if problem is None:
+        if report is not None and (report.failures or report.errors):
+            print("ready: the suite runs; failing tests are fine, fixing them can be the task")
+        else:
+            print("ready: the suite runs")
+        return 0
+    lines = output.rstrip("\n").splitlines()[-CHECK_OUTPUT_LINES:]
+    if lines:
+        print("pytest output (last lines):")
+        print("\n".join(f"  {line}" for line in lines))
+    print(f"not ready: {problem}")
+    if result.exit_code in (2, 4) or any(marker in output for marker in COLLECTION_MARKERS):
+        print(
+            "hint: the tests could not be imported or collected. If a package is missing, "
+            "install the repository's test dependencies where the tests run; see "
+            + DEPENDENCY_RECIPE
+        )
+    return 2
 
 
 # ------------------------------------------------------------- other commands
