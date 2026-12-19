@@ -1,5 +1,7 @@
 # repo-engineer
 
+[![Watch the 3 min video walkthrough](https://img.shields.io/badge/%E2%96%B6%20Watch-3--min%20video%20walkthrough-d9480f?style=for-the-badge)](https://drive.google.com/file/d/1xmSsRCnSqv0Q6CRmFnq1g2w-qhZCssK9/view)
+
 A coding agent whose model only proposes. Every tool call is validated,
 permission-checked and confined to the workspace before it runs; code the
 agent writes is executed in a sandbox; and a task is complete only when the
